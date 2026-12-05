@@ -332,9 +332,76 @@ app.post("/api/tasks", async (req, res) => {
   }
 });
 
+
+// Update task status or description
+app.patch("/api/tasks/:id", async (req, res) => {
+  const { status, description } = req.body;
+
+  const allowedStatuses = ["Pending", "In Progress", "Completed"];
+
+  if (status !== undefined && !allowedStatuses.includes(status)) {
+    return res.status(400).json({
+      error: "Invalid task status"
+    });
+  }
+
+  if (
+    description !== undefined &&
+    typeof description !== "string"
+  ) {
+    return res.status(400).json({
+      error: "Task description must be text"
+    });
+  }
+
+  if (status === undefined && description === undefined) {
+    return res.status(400).json({
+      error: "Provide a status or description to update"
+    });
+  }
+
+  try {
+    const result = await pool.query(
+      `UPDATE tasks
+       SET status = CASE WHEN $1 THEN $2 ELSE status END,
+           description = CASE WHEN $3 THEN $4 ELSE description END
+       WHERE id = $5
+       RETURNING *`,
+      [
+        status !== undefined,
+        status ?? null,
+        description !== undefined,
+        description ?? null,
+        req.params.id
+      ]
+    );
+
+    if (!result.rowCount) {
+      return res.status(404).json({
+        error: "Task not found"
+      });
+    }
+
+    res.json({
+      success: true,
+      task: result.rows[0],
+      message: "Task updated successfully"
+    });
+
+  } catch (error) {
+    console.error("Task update error:", error);
+
+    res.status(500).json({
+      error: "Could not update task"
+    });
+  }
+});
+
+
 // ==============================
 // DOCUMENT APIs
 // ==============================
+
 
 // Get all documents
 app.get("/api/documents", async (req, res) => {
