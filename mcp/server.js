@@ -6,7 +6,7 @@ const { z } = require("zod");
 function createClientFlowMcpServer(port) {
   const server = new McpServer({
     name: "clientflow",
-    version: "1.0.0"
+    version: "1.1.0"
   });
 
   const apiBase = `http://127.0.0.1:${port}`;
@@ -23,7 +23,9 @@ function createClientFlowMcpServer(port) {
     const data = await response.json();
 
     if (!response.ok) {
-      throw new Error(data.error || `ClientFlow API error: ${response.status}`);
+      throw new Error(
+        data.error || `ClientFlow API error: ${response.status}`
+      );
     }
 
     return data;
@@ -31,60 +33,73 @@ function createClientFlowMcpServer(port) {
 
   function result(data) {
     return {
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(data, null, 2)
-        }
-      ]
+      content: [{
+        type: "text",
+        text: JSON.stringify(data, null, 2)
+      }]
     };
   }
 
-  // 1. View all clients
   server.tool(
     "list_clients",
-    "Show all clients saved in ClientFlow, including their company, contact details and status.",
+    "Show all clients saved in ClientFlow.",
     {},
-    async () => {
-      return result(await apiRequest("/api/clients"));
-    }
+    async () => result(await apiRequest("/api/clients"))
   );
 
-  // 2. View all tasks
   server.tool(
     "list_tasks",
-    "Show all tasks, their client company, due dates and current status.",
+    "Show all tasks, including descriptions, client companies, due dates and statuses.",
     {},
-    async () => {
-      return result(await apiRequest("/api/tasks"));
-    }
+    async () => result(await apiRequest("/api/tasks"))
   );
 
-  // 3. View all documents
   server.tool(
     "list_documents",
-    "Show all client documents and whether each document is Missing or Received.",
+    "Show all client documents and their statuses.",
     {},
-    async () => {
-      return result(await apiRequest("/api/documents"));
-    }
+    async () => result(await apiRequest("/api/documents"))
   );
 
-  // 4. Create a task
+  // Create task with description and status
   server.tool(
     "create_task",
-    "Create a new task for an existing ClientFlow client.",
+    "Create a task for an existing client. Checks for duplicate titles before creating.",
     {
       client_id: z.number().int().positive(),
       title: z.string().min(1).max(200),
+      description: z.string().optional(),
+      status: z.enum([
+        "Pending",
+        "In Progress",
+        "Completed"
+      ]).optional(),
       due_date: z.string().optional()
     },
-    async ({ client_id, title, due_date }) => {
+    async ({ client_id, title, description, status, due_date }) => {
+      const existingTasks = await apiRequest("/api/tasks");
+
+      const duplicate = existingTasks.find(task =>
+        Number(task.client_id) === client_id &&
+        task.title.trim().toLowerCase() === title.trim().toLowerCase()
+      );
+
+      if (duplicate) {
+        return result({
+          success: false,
+          duplicate: true,
+          message: "A task with this title already exists for this client.",
+          existing_task: duplicate
+        });
+      }
+
       const data = await apiRequest("/api/tasks", {
         method: "POST",
         body: JSON.stringify({
           client_id,
           title,
+          description: description || "",
+          status: status || "Pending",
           due_date: due_date || ""
         })
       });
@@ -93,13 +108,16 @@ function createClientFlowMcpServer(port) {
     }
   );
 
-  // 5. Update a task
   server.tool(
     "update_task_status",
-    "Change a task's status to Pending, In Progress or Completed.",
+    "Change a task status to Pending, In Progress or Completed.",
     {
       task_id: z.number().int().positive(),
-      status: z.enum(["Pending", "In Progress", "Completed"])
+      status: z.enum([
+        "Pending",
+        "In Progress",
+        "Completed"
+      ])
     },
     async ({ task_id, status }) => {
       const data = await apiRequest(`/api/tasks/${task_id}`, {
@@ -111,7 +129,6 @@ function createClientFlowMcpServer(port) {
     }
   );
 
-  // 6. Update a document
   server.tool(
     "update_document_status",
     "Mark a client document as Missing or Received.",

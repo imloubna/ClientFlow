@@ -32,7 +32,7 @@ pool.on("error", (err) => {
   console.error("Unexpected database error:", err.message);
 });
 
-// Create database tables
+// Initialize database
 async function initializeDatabase() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS clients (
@@ -63,6 +63,12 @@ async function initializeDatabase() {
     );
   `);
 
+  // Safely add description to existing tasks table
+  await pool.query(`
+    ALTER TABLE tasks
+    ADD COLUMN IF NOT EXISTS description TEXT
+  `);
+
   console.log("PostgreSQL database tables are ready");
 }
 
@@ -72,7 +78,7 @@ const defaultDocuments = [
   "Signed Agreement"
 ];
 
-// Health check
+// HEALTH CHECK
 app.get("/api/health", async (req, res) => {
   try {
     await pool.query("SELECT 1");
@@ -81,7 +87,10 @@ app.get("/api/health", async (req, res) => {
       message: "ClientFlow API and database are running"
     });
   } catch (error) {
-    res.status(500).json({ error: "Database connection failed" });
+    console.error(error);
+    res.status(500).json({
+      error: "Database connection failed"
+    });
   }
 });
 
@@ -95,10 +104,13 @@ app.get("/api/clients", async (req, res) => {
     const result = await pool.query(
       "SELECT * FROM clients ORDER BY id DESC"
     );
+
     res.json(result.rows);
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: "Could not load clients" });
+    res.status(500).json({
+      error: "Could not load clients"
+    });
   }
 });
 
@@ -144,7 +156,10 @@ app.post("/api/clients", async (req, res) => {
   } catch (error) {
     await connection.query("ROLLBACK");
     console.error(error);
-    res.status(500).json({ error: "Could not create client" });
+
+    res.status(500).json({
+      error: "Could not create client"
+    });
   } finally {
     connection.release();
   }
@@ -157,7 +172,8 @@ app.put("/api/clients/:id", async (req, res) => {
   try {
     const result = await pool.query(
       `UPDATE clients
-       SET name = $1, company = $2, email = $3, phone = $4, status = $5
+       SET name = $1, company = $2, email = $3,
+           phone = $4, status = $5
        WHERE id = $6`,
       [
         name,
@@ -170,13 +186,20 @@ app.put("/api/clients/:id", async (req, res) => {
     );
 
     if (!result.rowCount) {
-      return res.status(404).json({ error: "Client not found" });
+      return res.status(404).json({
+        error: "Client not found"
+      });
     }
 
-    res.json({ success: true, message: "Client updated" });
+    res.json({
+      success: true,
+      message: "Client updated"
+    });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: "Could not update client" });
+    res.status(500).json({
+      error: "Could not update client"
+    });
   }
 });
 
@@ -189,13 +212,20 @@ app.delete("/api/clients/:id", async (req, res) => {
     );
 
     if (!result.rowCount) {
-      return res.status(404).json({ error: "Client not found" });
+      return res.status(404).json({
+        error: "Client not found"
+      });
     }
 
-    res.json({ success: true, message: "Client deleted" });
+    res.json({
+      success: true,
+      message: "Client deleted"
+    });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: "Could not delete client" });
+    res.status(500).json({
+      error: "Could not delete client"
+    });
   }
 });
 
@@ -216,17 +246,33 @@ app.get("/api/tasks", async (req, res) => {
     res.json(result.rows);
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: "Could not load tasks" });
+    res.status(500).json({
+      error: "Could not load tasks"
+    });
   }
 });
 
-// Add task
+// Add task, including description
 app.post("/api/tasks", async (req, res) => {
-  const { client_id, title, due_date } = req.body;
+  const {
+    client_id,
+    title,
+    due_date,
+    description,
+    status = "Pending"
+  } = req.body;
 
-  if (!client_id || !title) {
+  const allowedStatuses = ["Pending", "In Progress", "Completed"];
+
+  if (!client_id || !title || !title.trim()) {
     return res.status(400).json({
       error: "Client and task title are required"
+    });
+  }
+
+  if (!allowedStatuses.includes(status)) {
+    return res.status(400).json({
+      error: "Invalid task status"
     });
   }
 
@@ -237,49 +283,52 @@ app.post("/api/tasks", async (req, res) => {
     );
 
     if (!client.rowCount) {
-      return res.status(404).json({ error: "Client not found" });
+      return res.status(404).json({
+        error: "Client not found"
+      });
+    }
+
+    const duplicate = await pool.query(
+      `SELECT id FROM tasks
+       WHERE client_id = $1
+       AND LOWER(TRIM(title)) = LOWER(TRIM($2))
+       LIMIT 1`,
+      [client_id, title]
+    );
+
+    if (duplicate.rowCount) {
+      return res.status(409).json({
+        error: "A task with this title already exists for this client",
+        existing_task_id: duplicate.rows[0].id
+      });
     }
 
     const result = await pool.query(
-      `INSERT INTO tasks (client_id, title, due_date)
-       VALUES ($1, $2, $3)
-       RETURNING id`,
-      [client_id, title, due_date || ""]
+      `INSERT INTO tasks
+       (client_id, title, due_date, description, status)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING *`,
+      [
+        client_id,
+        title.trim(),
+        due_date || "",
+        description || "",
+        status
+      ]
     );
 
     res.status(201).json({
       success: true,
-      id: result.rows[0].id,
+      task: result.rows[0],
       message: "Task created successfully"
     });
+
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "Could not create task" });
-  }
-});
+    console.error("Task creation error:", error);
 
-// Update task status
-app.patch("/api/tasks/:id", async (req, res) => {
-  const { status } = req.body;
-
-  if (!["Pending", "In Progress", "Completed"].includes(status)) {
-    return res.status(400).json({ error: "Invalid task status" });
-  }
-
-  try {
-    const result = await pool.query(
-      "UPDATE tasks SET status = $1 WHERE id = $2",
-      [status, req.params.id]
-    );
-
-    if (!result.rowCount) {
-      return res.status(404).json({ error: "Task not found" });
-    }
-
-    res.json({ success: true, message: "Task updated" });
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ error: "Could not update task" });
+    res.status(500).json({
+      error: "Could not create task"
+    });
   }
 });
 
@@ -291,7 +340,9 @@ app.patch("/api/tasks/:id", async (req, res) => {
 app.get("/api/documents", async (req, res) => {
   try {
     const result = await pool.query(`
-      SELECT documents.*, clients.name AS client_name, clients.company
+      SELECT documents.*,
+             clients.name AS client_name,
+             clients.company
       FROM documents
       JOIN clients ON clients.id = documents.client_id
       ORDER BY documents.id DESC
@@ -300,7 +351,9 @@ app.get("/api/documents", async (req, res) => {
     res.json(result.rows);
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: "Could not load documents" });
+    res.status(500).json({
+      error: "Could not load documents"
+    });
   }
 });
 
@@ -317,11 +370,13 @@ app.get("/api/clients/:id/documents", async (req, res) => {
     res.json(result.rows);
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: "Could not load client documents" });
+    res.status(500).json({
+      error: "Could not load client documents"
+    });
   }
 });
 
-// Add a document checklist item
+// Add document
 app.post("/api/documents", async (req, res) => {
   const { client_id, name } = req.body;
 
@@ -338,7 +393,9 @@ app.post("/api/documents", async (req, res) => {
     );
 
     if (!client.rowCount) {
-      return res.status(404).json({ error: "Client not found" });
+      return res.status(404).json({
+        error: "Client not found"
+      });
     }
 
     const result = await pool.query(
@@ -355,7 +412,9 @@ app.post("/api/documents", async (req, res) => {
     });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: "Could not add document" });
+    res.status(500).json({
+      error: "Could not add document"
+    });
   }
 });
 
@@ -369,7 +428,8 @@ app.patch("/api/documents/:id", async (req, res) => {
     });
   }
 
-  if (name !== undefined && !name.trim()) {
+  if (name !== undefined &&
+      (typeof name !== "string" || !name.trim())) {
     return res.status(400).json({
       error: "Document name cannot be empty"
     });
@@ -382,7 +442,9 @@ app.patch("/api/documents/:id", async (req, res) => {
     );
 
     if (!existing.rowCount) {
-      return res.status(404).json({ error: "Document not found" });
+      return res.status(404).json({
+        error: "Document not found"
+      });
     }
 
     const document = existing.rows[0];
@@ -404,11 +466,13 @@ app.patch("/api/documents/:id", async (req, res) => {
     });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: "Could not update document" });
+    res.status(500).json({
+      error: "Could not update document"
+    });
   }
 });
 
-// Delete document checklist item
+// Delete document
 app.delete("/api/documents/:id", async (req, res) => {
   try {
     const result = await pool.query(
@@ -417,7 +481,9 @@ app.delete("/api/documents/:id", async (req, res) => {
     );
 
     if (!result.rowCount) {
-      return res.status(404).json({ error: "Document not found" });
+      return res.status(404).json({
+        error: "Document not found"
+      });
     }
 
     res.json({
@@ -426,7 +492,9 @@ app.delete("/api/documents/:id", async (req, res) => {
     });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: "Could not delete document" });
+    res.status(500).json({
+      error: "Could not delete document"
+    });
   }
 });
 
@@ -439,11 +507,14 @@ app.get("/api/dashboard", async (req, res) => {
     const result = await pool.query(`
       SELECT
         (SELECT COUNT(*) FROM clients) AS total_clients,
-        (SELECT COUNT(*) FROM clients WHERE status = 'Onboarding') AS active_clients,
+        (SELECT COUNT(*) FROM clients
+         WHERE status = 'Onboarding') AS active_clients,
         (SELECT COUNT(*) FROM tasks) AS total_tasks,
-        (SELECT COUNT(*) FROM tasks WHERE status = 'Completed') AS completed_tasks,
+        (SELECT COUNT(*) FROM tasks
+         WHERE status = 'Completed') AS completed_tasks,
         (SELECT COUNT(*) FROM documents) AS total_documents,
-        (SELECT COUNT(*) FROM documents WHERE status = 'Received') AS received_documents
+        (SELECT COUNT(*) FROM documents
+         WHERE status = 'Received') AS received_documents
     `);
 
     const stats = result.rows[0];
@@ -462,11 +533,16 @@ app.get("/api/dashboard", async (req, res) => {
     });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: "Could not load dashboard" });
+    res.status(500).json({
+      error: "Could not load dashboard"
+    });
   }
 });
 
-// MCP endpoint
+// ==============================
+// MCP ENDPOINT
+// ==============================
+
 registerMcpEndpoint(app, {
   port: PORT,
   apiKey: process.env.MCP_API_KEY
