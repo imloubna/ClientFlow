@@ -6,7 +6,7 @@ const { z } = require("zod");
 function createClientFlowMcpServer(port) {
   const server = new McpServer({
     name: "clientflow",
-    version: "1.1.0"
+    version: "1.2.0"
   });
 
   const apiBase = `http://127.0.0.1:${port}`;
@@ -40,6 +40,7 @@ function createClientFlowMcpServer(port) {
     };
   }
 
+  // LIST CLIENTS
   server.tool(
     "list_clients",
     "Show all clients saved in ClientFlow.",
@@ -47,6 +48,7 @@ function createClientFlowMcpServer(port) {
     async () => result(await apiRequest("/api/clients"))
   );
 
+  // LIST TASKS
   server.tool(
     "list_tasks",
     "Show all tasks, including descriptions, client companies, due dates and statuses.",
@@ -54,6 +56,7 @@ function createClientFlowMcpServer(port) {
     async () => result(await apiRequest("/api/tasks"))
   );
 
+  // LIST DOCUMENTS
   server.tool(
     "list_documents",
     "Show all client documents and their statuses.",
@@ -61,7 +64,7 @@ function createClientFlowMcpServer(port) {
     async () => result(await apiRequest("/api/documents"))
   );
 
-  // Create task with description and status
+  // CREATE TASK
   server.tool(
     "create_task",
     "Create a task for an existing client. Checks for duplicate titles before creating.",
@@ -108,6 +111,47 @@ function createClientFlowMcpServer(port) {
     }
   );
 
+  // UPDATE TASK STATUS OR DESCRIPTION
+  server.tool(
+    "update_task",
+    "Update an existing task's status, description, or both. Does not create a new task.",
+    {
+      task_id: z.number().int().positive(),
+      status: z.enum([
+        "Pending",
+        "In Progress",
+        "Completed"
+      ]).optional(),
+      description: z.string().max(5000).optional()
+    },
+    async ({ task_id, status, description }) => {
+      if (status === undefined && description === undefined) {
+        return result({
+          success: false,
+          message: "Provide a status, description, or both to update."
+        });
+      }
+
+      const updates = {};
+
+      if (status !== undefined) {
+        updates.status = status;
+      }
+
+      if (description !== undefined) {
+        updates.description = description;
+      }
+
+      const data = await apiRequest(`/api/tasks/${task_id}`, {
+        method: "PATCH",
+        body: JSON.stringify(updates)
+      });
+
+      return result(data);
+    }
+  );
+
+  // KEEP EXISTING STATUS-ONLY TOOL
   server.tool(
     "update_task_status",
     "Change a task status to Pending, In Progress or Completed.",
@@ -129,6 +173,7 @@ function createClientFlowMcpServer(port) {
     }
   );
 
+  // UPDATE DOCUMENT STATUS
   server.tool(
     "update_document_status",
     "Mark a client document as Missing or Received.",
