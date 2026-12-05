@@ -1,0 +1,15 @@
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Local database
+database/*.db
+database/*.db-shm
+database/*.db-wal
+
+# Dependencies
+node_modules/
+
+# System files
+.DS_Store
